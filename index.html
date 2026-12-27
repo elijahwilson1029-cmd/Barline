@@ -22,6 +22,7 @@ details{border-bottom:1px solid var(--line);padding:12px 0}
 nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);padding-bottom:env(safe-area-inset-bottom);z-index:5}
 nav button{flex:1;border:0;font-size:13px;color:var(--dim)}nav .cur{color:var(--acc);font-weight:700}
 #toast{position:fixed;left:16px;right:16px;bottom:90px;background:var(--text);color:var(--bg);padding:14px;border-radius:8px;text-align:center;display:none;z-index:6}
+.pr{color:#ffc53d}
 </style></head><body><main id="app"></main><div id="toast" role="status"></div><nav id="nav"></nav>
 <script>
 const KEY='barline.v1',$=s=>document.querySelector(s);
@@ -35,6 +36,21 @@ const prev=id=>{for(let i=db.workouts.length-1;i>=0;i--){const it=db.workouts[i]
 const vol=w=>w.items.reduce((a,t)=>a+t.sets.reduce((b,s)=>b+(s.done?s.w*s.r:0),0),0);
 const mins=w=>Math.floor(((w.end||Date.now())-w.start)/60000);
 const stats=()=>`${mins(db.cur)} min, ${vol(db.cur).toLocaleString()} lb lifted`;
+const e1=s=>s.r>1?s.w*(1+s.r/30):s.w;
+const past=id=>db.workouts.flatMap(w=>w.items.filter(t=>t.ex===id).flatMap(t=>t.sets));
+function isPR(id,sets,j){const s=sets[j],old=past(id);if(!s.done||!s.w||!old.length)return false;
+ const all=old.concat(sets.slice(0,j).filter(x=>x.done)),same=all.filter(x=>x.r===s.r);
+ return e1(s)>Math.max(...all.map(e1))||(same.length>0&&s.w>Math.max(...same.map(x=>x.w)))}
+const TOP={'Bench Press':2,'Incline Bench Press':1.7,'Squat':2.75,'Deadlift':3.25,'Overhead Press':1.35,'Barbell Row':1.7,'Curl':.9,'Triceps Extension':1};
+const TIERS=[['Wood',0],['Bronze',.25],['Silver',.35],['Gold',.45],['Platinum',.55],['Diamond',.65],['Champion',.75],['Titan',.87],['Olympian',1]];
+function rank(x){if(!TOP[x.like])return 'Unranked';if(!db.body)return 'Add bodyweight in Settings to rank';
+ const now=db.cur?db.cur.items.filter(t=>t.ex===x.id).flatMap(t=>t.sets.filter(s=>s.done)):[],all=past(x.id).concat(now).filter(s=>s.w);
+ if(!all.length)return 'Unranked until you log a set';
+ const b=Math.max(...all.map(e1)),f=b/(db.body*TOP[x.like]*(db.sex==='Female'?.65:1));
+ let i=0;while(i<8&&f>=TIERS[i+1][1])i++;return `${TIERS[i][0]} rank, est. 1RM ${Math.round(b)} lb`}
+function settings(){return `<h1>Settings</h1><p>Bodyweight (lb)</p><input class="wide" inputmode="decimal" aria-label="Bodyweight" value="${db.body||''}" onchange="db.body=Math.max(0,parseFloat(this.value)||0);save()">
+ <p>Sex, for rank standards</p><select class="wide" aria-label="Sex" onchange="db.sex=this.value;save()">${['Male','Female'].map(v=>`<option ${db.sex===v?'selected':''}>${v}</option>`).join('')}</select>
+ <button class="wide" onclick="db.light=!db.light;save();draw()">Switch light or dark</button>`}
 const blank=(w=0,r=0)=>({id:uid(),w,r,done:false,rir:null});
 function add(id){if(!db.cur)db.cur={id:uid(),start:Date.now(),items:[]};
  if(!db.cur.items.some(t=>t.ex===id)){const p=prev(id);db.cur.items.push({ex:id,sets:p.length?p.map(s=>blank(s.w,s.r)):[blank()]})}tab='Workout';save();draw()}
@@ -45,8 +61,8 @@ const opts=a=>a.map(v=>`<option>${v}</option>`).join('');
 function workout(){
  if(!db.cur)return `<h1>Workout</h1><button class="main wide" onclick="db.cur={id:uid(),start:Date.now(),items:[]};save();draw()">Start workout</button>`;
  return `<h1>Workout</h1><p class="dim" id="stats">${stats()}</p>`+db.cur.items.map((t,i)=>{const x=ex(t.ex),p=prev(t.ex);
- return `<h2>${esc(x.n)}</h2>${note(x)}<div class="set dim"><span>Set</span><span>Previous</span><span>lb</span><span>Reps</span><span></span></div>`+t.sets.map((s,j)=>
- `<div class="swipe"><div class="set ${s.done?'done':''}" data-i="${i}" data-j="${j}"><span>${j+1}</span><span class="dim">${p[j]?p[j].w+' × '+p[j].r:'None'}</span>
+ return `<h2>${esc(x.n)}</h2><p class="dim">${rank(x)}</p>${note(x)}<div class="set dim"><span>Set</span><span>Previous</span><span>lb</span><span>Reps</span><span></span></div>`+t.sets.map((s,j)=>
+ `<div class="swipe"><div class="set ${s.done?'done':''}" data-i="${i}" data-j="${j}"><span>${isPR(t.ex,t.sets,j)?'<b class="pr">PR</b>':j+1}</span><span class="dim">${p[j]?p[j].w+' × '+p[j].r:'None'}</span>
  <input inputmode="decimal" aria-label="Weight" value="${s.w||''}" onchange="edit(${i},${j},'w',this.value)">
  <input inputmode="numeric" aria-label="Reps" value="${s.r||''}" onchange="edit(${i},${j},'r',this.value)">
  <button aria-label="Check off set" class="${s.done?'on':''}" onclick="check(${i},${j})">✓</button></div></div>`+
@@ -59,16 +75,15 @@ function workout(){
  <button class="wide" onclick="create()">Create and add</button>
  <button class="main wide" onclick="finish()">Finish workout</button><button class="wide" onclick="discard(this)">Discard workout</button>`}
 function edit(i,j,k,v){db.cur.items[i].sets[j][k]=Math.max(0,parseFloat(v)||0);save();$('#stats').textContent=stats()}
-function check(i,j){const s=db.cur.items[i].sets[j];if(!s.done&&!s.r)return toast('Enter reps first');s.done=!s.done;save();draw()}
+function check(i,j){const s=db.cur.items[i].sets[j];if(!s.done&&!s.r)return toast('Enter reps first');s.done=!s.done;save();draw();const t=db.cur.items[i];if(isPR(t.ex,t.sets,j)){toast(`🏆 New PR: ${esc(ex(t.ex).n).replace(/&#(\d+);/g,(m,c)=>String.fromCharCode(c))}, ${s.w} × ${s.r}`)}}
 function more(i){const a=db.cur.items[i].sets,l=a[a.length-1]||{};a.push(blank(l.w,l.r));save();draw()}
 function finish(){const w=db.cur,items=w.items.map(t=>({ex:t.ex,sets:t.sets.filter(s=>s.done)})).filter(t=>t.sets.length);
  if(!items.length)return toast('Check off at least one set first');db.workouts.push({...w,items,end:Date.now()});db.cur=null;tab='History';save();draw();scrollTo(0,0);toast('Workout saved on this phone')}
 function discard(b){if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Tap again to discard';return}db.cur=null;save();draw()}
 function library(){return `<h1>Library</h1>`+(db.ex.length?`<input class="wide" placeholder="Search" aria-label="Search" oninput="document.querySelectorAll('[data-n]').forEach(e=>e.hidden=!e.dataset.n.includes(this.value.toLowerCase()))">`:'<p>Exercises you create in a workout show up here.</p>')+
- [...db.ex].sort((a,b)=>a.n.localeCompare(b.n)).map(x=>`<div data-n="${esc(x.n.toLowerCase())}"><h2>${esc(x.n)}</h2><p class="dim">${x.m}</p>${note(x)}<button class="wide" onclick="add('${x.id}')">Add to workout</button></div>`).join('')}
-function history(){return `<h1>History</h1>`+([...db.workouts].reverse().map(w=>`<details><summary>${new Date(w.start).toLocaleDateString()}: ${vol(w).toLocaleString()} lb, ${mins(w)} min</summary>${w.items.map(t=>`<p><b>${esc(ex(t.ex).n)}</b><br>${t.sets.map(s=>s.w+' × '+s.r).join(', ')}</p>`).join('')}</details>`).join('')||'<p>Finished workouts show up here.</p>')+
- `<button class="wide" onclick="db.light=!db.light;save();draw()">Switch light or dark</button>`}
-const pages={Workout:workout,History:history,Library:library};
+ [...db.ex].sort((a,b)=>a.n.localeCompare(b.n)).map(x=>`<div data-n="${esc(x.n.toLowerCase())}"><h2>${esc(x.n)}</h2><p class="dim">${x.m}. ${rank(x)}</p><select class="wide" aria-label="Most similar lift" onchange="ex('${x.id}').like=this.value;save();draw()">${[...Object.keys(TOP),'None of these'].map(v=>`<option ${x.like===v?'selected':''}>${v}</option>`).join('')}</select>${note(x)}<button class="wide" onclick="add('${x.id}')">Add to workout</button></div>`).join('')}
+function history(){return `<h1>History</h1>`+([...db.workouts].reverse().map(w=>`<details><summary>${new Date(w.start).toLocaleDateString()}: ${vol(w).toLocaleString()} lb, ${mins(w)} min</summary>${w.items.map(t=>`<p><b>${esc(ex(t.ex).n)}</b><br>${t.sets.map(s=>s.w+' × '+s.r).join(', ')}</p>`).join('')}</details>`).join('')||'<p>Finished workouts show up here.</p>')}
+const pages={Workout:workout,History:history,Library:library,Settings:settings};
 function draw(){document.documentElement.className=db.light?'light':'';$('#app').innerHTML=pages[tab]();$('#nav').innerHTML=Object.keys(pages).map(k=>`<button class="${k===tab?'cur':''}" onclick="tab='${k}';draw();scrollTo(0,0)">${k}</button>`).join('')}
 let timer;function toast(m,undo){const e=$('#toast');e.textContent=m;e.style.display='block';e.onclick=undo?()=>{undo();e.style.display='none'}:null;clearTimeout(timer);timer=setTimeout(()=>{e.style.display='none';e.onclick=null},4000)}
 let sw=null;
