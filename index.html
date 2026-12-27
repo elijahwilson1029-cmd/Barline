@@ -23,6 +23,7 @@ nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);p
 nav button{flex:1;border:0;font-size:13px;color:var(--dim)}nav .cur{color:var(--acc);font-weight:700}
 #toast{position:fixed;left:16px;right:16px;bottom:90px;background:var(--text);color:var(--bg);padding:14px;border-radius:8px;text-align:center;display:none;z-index:6}
 .pr{color:#ffc53d}
+.nums{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
 </style></head><body><main id="app"></main><div id="toast" role="status"></div><nav id="nav"></nav>
 <script>
 const KEY='barline.v1',$=s=>document.querySelector(s);
@@ -37,10 +38,26 @@ const vol=w=>w.items.reduce((a,t)=>a+t.sets.reduce((b,s)=>b+(s.done?s.w*s.r:0),0
 const mins=w=>Math.floor(((w.end||Date.now())-w.start)/60000);
 const stats=()=>`${mins(db.cur)} min, ${vol(db.cur).toLocaleString()} lb lifted`;
 const e1=s=>s.r>1?s.w*(1+s.r/30):s.w;
-const past=id=>db.workouts.flatMap(w=>w.items.filter(t=>t.ex===id).flatMap(t=>t.sets));
-function isPR(id,sets,j){const s=sets[j],old=past(id);if(!s.done||!s.w||!old.length)return false;
+const past=(id,k=db.workouts.length)=>db.workouts.slice(0,k).flatMap(w=>w.items.filter(t=>t.ex===id).flatMap(t=>t.sets));
+function isPR(id,sets,j,k){const s=sets[j],old=past(id,k);if(!s.done||!s.w||!old.length)return false;
  const all=old.concat(sets.slice(0,j).filter(x=>x.done)),same=all.filter(x=>x.r===s.r);
  return e1(s)>Math.max(...all.map(e1))||(same.length>0&&s.w>Math.max(...same.map(x=>x.w)))}
+let shown=null;
+function summary(){const k=db.workouts.findIndex(w=>w.id===shown),w=db.workouts[k],prs=[],fail=[],gains=[],effort=[];
+ const avg=a=>{const r=a.filter(x=>x.rir!==null&&x.rir!==undefined);return r.length?r.reduce((n,x)=>n+10-x.rir,0)/r.length:null};
+ w.items.forEach(t=>{const n=esc(ex(t.ex).n),count=t.sets.filter((x,j)=>isPR(t.ex,t.sets,j,k)).length;
+  if(count)prs.push(`${n} (${count})`);if(t.sets.some(x=>x.rir===0))fail.push(n);
+  const before=db.workouts.slice(0,k).reverse().flatMap(o=>o.items).find(o=>o.ex===t.ex);if(!before)return;
+  const a=Math.max(...before.sets.map(e1)),b=Math.max(...t.sets.map(e1));if(a)gains.push((b/a-1)*100);
+  const p=avg(before.sets),q=avg(t.sets);if(p!==null&&q!==null)effort.push(`${n}: RPE ${q.toFixed(1)}, ${q<p-.2?'easier than':q>p+.2?'harder than':'about the same as'} last time`)});
+ const score=Math.round(Math.max(1,Math.min(1000,300+25*(gains.reduce((a,b)=>a+b,0)/(gains.length||1))+50*prs.length)));
+ const name=score<200?'Wood':TIERS[Math.min(8,Math.floor(score/100)-1)][0];
+ const line=(a,b)=>`<p><span class="dim">${a}</span><br>${b}</p>`;
+ return `<h1>${gains.length?name+' workout':'Workout saved'}</h1><p class="dim">${gains.length?'Score '+score+' of 1000':'No rank yet: repeat an exercise from an earlier workout to get one.'}</p>`+
+ line('Total lifted',vol(w).toLocaleString()+' lb')+line('Duration',mins(w)+' min')+line('New PRs',prs.join('<br>')||'None')+line('Taken to failure',fail.join(', ')||'None')+line('Effort',effort.join('<br>')||'Nothing to compare yet')+
+ `<p class="dim">How intense was it? ${w.intensity?'':'Tap a number.'}</p><div class="nums">${[1,2,3,4,5,6,7,8,9,10].map(n=>`<button class="${w.intensity===n?'on':''}" onclick="db.workouts[${k}].intensity=${n};save();draw()">${n}</button>`).join('')}</div>
+ <button class="main wide" onclick="shown=null;tab='History';draw();scrollTo(0,0)">Done</button>`}
+function remove(b,id){if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Tap again to delete';return}db.workouts=db.workouts.filter(w=>w.id!==id);save();draw()}
 const TOP={'Bench Press':2,'Incline Bench Press':1.7,'Squat':2.75,'Deadlift':3.25,'Overhead Press':1.35,'Barbell Row':1.7,'Curl':.9,'Triceps Extension':1};
 const TIERS=[['Wood',0],['Bronze',.25],['Silver',.35],['Gold',.45],['Platinum',.55],['Diamond',.65],['Champion',.75],['Titan',.87],['Olympian',1]];
 function rank(x){if(!TOP[x.like])return 'Unranked';if(!db.body)return 'Add bodyweight in Settings to rank';
@@ -59,6 +76,7 @@ function create(){const n=$('#nm').value.trim();if(!n)return toast('Type a name 
 const note=x=>`<textarea rows="2" aria-label="Notes" placeholder="Notes, such as seat height or grip" oninput="ex('${x.id}').note=this.value;save()">${esc(x.note)}</textarea>`;
 const opts=a=>a.map(v=>`<option>${v}</option>`).join('');
 function workout(){
+ if(shown&&!db.cur)return summary();
  if(!db.cur)return `<h1>Workout</h1><button class="main wide" onclick="db.cur={id:uid(),start:Date.now(),items:[]};save();draw()">Start workout</button>`;
  return `<h1>Workout</h1><p class="dim" id="stats">${stats()}</p>`+db.cur.items.map((t,i)=>{const x=ex(t.ex),p=prev(t.ex);
  return `<h2>${esc(x.n)}</h2><p class="dim">${rank(x)}</p>${note(x)}<div class="set dim"><span>Set</span><span>Previous</span><span>lb</span><span>Reps</span><span></span></div>`+t.sets.map((s,j)=>
@@ -78,13 +96,13 @@ function edit(i,j,k,v){db.cur.items[i].sets[j][k]=Math.max(0,parseFloat(v)||0);s
 function check(i,j){const s=db.cur.items[i].sets[j];if(!s.done&&!s.r)return toast('Enter reps first');s.done=!s.done;save();draw();const t=db.cur.items[i];if(isPR(t.ex,t.sets,j)){toast(`🏆 New PR: ${esc(ex(t.ex).n).replace(/&#(\d+);/g,(m,c)=>String.fromCharCode(c))}, ${s.w} × ${s.r}`)}}
 function more(i){const a=db.cur.items[i].sets,l=a[a.length-1]||{};a.push(blank(l.w,l.r));save();draw()}
 function finish(){const w=db.cur,items=w.items.map(t=>({ex:t.ex,sets:t.sets.filter(s=>s.done)})).filter(t=>t.sets.length);
- if(!items.length)return toast('Check off at least one set first');db.workouts.push({...w,items,end:Date.now()});db.cur=null;tab='History';save();draw();scrollTo(0,0);toast('Workout saved on this phone')}
+ if(!items.length)return toast('Check off at least one set first');db.workouts.push({...w,items,end:Date.now()});db.cur=null;shown=w.id;tab='Workout';save();draw();scrollTo(0,0)}
 function discard(b){if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Tap again to discard';return}db.cur=null;save();draw()}
 function library(){return `<h1>Library</h1>`+(db.ex.length?`<input class="wide" placeholder="Search" aria-label="Search" oninput="document.querySelectorAll('[data-n]').forEach(e=>e.hidden=!e.dataset.n.includes(this.value.toLowerCase()))">`:'<p>Exercises you create in a workout show up here.</p>')+
  [...db.ex].sort((a,b)=>a.n.localeCompare(b.n)).map(x=>`<div data-n="${esc(x.n.toLowerCase())}"><h2>${esc(x.n)}</h2><p class="dim">${x.m}. ${rank(x)}</p><select class="wide" aria-label="Most similar lift" onchange="ex('${x.id}').like=this.value;save();draw()">${[...Object.keys(TOP),'None of these'].map(v=>`<option ${x.like===v?'selected':''}>${v}</option>`).join('')}</select>${note(x)}<button class="wide" onclick="add('${x.id}')">Add to workout</button></div>`).join('')}
-function history(){return `<h1>History</h1>`+([...db.workouts].reverse().map(w=>`<details><summary>${new Date(w.start).toLocaleDateString()}: ${vol(w).toLocaleString()} lb, ${mins(w)} min</summary>${w.items.map(t=>`<p><b>${esc(ex(t.ex).n)}</b><br>${t.sets.map(s=>s.w+' × '+s.r).join(', ')}</p>`).join('')}</details>`).join('')||'<p>Finished workouts show up here.</p>')}
+function history(){return `<h1>History</h1>`+([...db.workouts].reverse().map(w=>`<details><summary>${new Date(w.start).toLocaleDateString()}: ${vol(w).toLocaleString()} lb, ${mins(w)} min</summary>${w.items.map(t=>`<p><b>${esc(ex(t.ex).n)}</b><br>${t.sets.map(s=>s.w+' × '+s.r).join(', ')}</p>`).join('')}<button class="wide" onclick="shown='${w.id}';tab='Workout';draw();scrollTo(0,0)">View summary</button><button class="wide" onclick="remove(this,'${w.id}')">Delete workout</button></details>`).join('')||'<p>Finished workouts show up here.</p>')}
 const pages={Workout:workout,History:history,Library:library,Settings:settings};
-function draw(){document.documentElement.className=db.light?'light':'';$('#app').innerHTML=pages[tab]();$('#nav').innerHTML=Object.keys(pages).map(k=>`<button class="${k===tab?'cur':''}" onclick="tab='${k}';draw();scrollTo(0,0)">${k}</button>`).join('')}
+function draw(){document.documentElement.className=db.light?'light':'';$('#app').innerHTML=pages[tab]();$('#nav').innerHTML=Object.keys(pages).map(k=>`<button class="${k===tab?'cur':''}" onclick="tab='${k}';shown=null;draw();scrollTo(0,0)">${k}</button>`).join('')}
 let timer;function toast(m,undo){const e=$('#toast');e.textContent=m;e.style.display='block';e.onclick=undo?()=>{undo();e.style.display='none'}:null;clearTimeout(timer);timer=setTimeout(()=>{e.style.display='none';e.onclick=null},4000)}
 let sw=null;
 addEventListener('pointerdown',e=>{const el=e.target.closest('[data-j]');if(el&&!e.target.closest('button'))sw={el,x:e.clientX,y:e.clientY,d:0}});
