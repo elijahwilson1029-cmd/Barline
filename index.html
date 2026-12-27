@@ -39,7 +39,7 @@ const vol=w=>w.items.reduce((a,t)=>a+t.sets.reduce((b,s)=>b+(s.done?s.w*s.r:0),0
 const mins=w=>Math.floor(((w.end||Date.now())-w.start)/60000);
 const stats=()=>`${mins(db.cur)} min, ${vol(db.cur).toLocaleString()} lb lifted`;
 const e1=s=>s.r>1?s.w*(1+s.r/30):s.w;
-const past=(id,k=db.workouts.length)=>db.workouts.slice(0,k).flatMap(w=>w.items.filter(t=>t.ex===id).flatMap(t=>t.sets));
+const past=(id,k=db.workouts.length)=>(db.base&&db.base[id]||[]).concat(db.workouts.slice(0,k).flatMap(w=>w.items.filter(t=>t.ex===id).flatMap(t=>t.sets)));
 function isPR(id,sets,j,k){const s=sets[j],old=past(id,k);if(!s.done||!s.w||!old.length)return false;
  const all=old.concat(sets.slice(0,j).filter(x=>x.done)),same=all.filter(x=>x.r===s.r);
  return e1(s)>Math.max(...all.map(e1))||(same.length>0&&s.w>Math.max(...same.map(x=>x.w)))}
@@ -63,7 +63,7 @@ const day=t=>new Date(t).toLocaleDateString(undefined,{month:'short',day:'numeri
 function chart(title,pts){const v=pts.map(p=>p[1]),lo=Math.min(...v),hi=Math.max(...v),
  xy=pts.map((p,i)=>[pts.length>1?8+i*284/(pts.length-1):150,hi>lo?80-(p[1]-lo)/(hi-lo)*70:45]);
  return `<p>${title}<br><span class="dim">Low ${Math.round(lo)}, high ${Math.round(hi)}. ${day(pts[0][0])} to ${day(pts[pts.length-1][0])}</span></p><svg viewBox="0 0 300 90" width="100%" role="img" aria-label="${title}"><polyline points="${xy.join(' ')}" fill="none" stroke="var(--acc)" stroke-width="2"/>${xy.map(p=>`<circle cx="${p[0]}" cy="${p[1]}" r="3.5" fill="var(--acc)"/>`).join('')}</svg>`}
-function stat(id){const all=past(id);if(!all.length)return '<p class="dim">Finish a workout with this exercise to see records and charts.</p>';
+function stat(id){const all=past(id);if(!db.workouts.some(w=>w.items.some(t=>t.ex===id)))return '<p class="dim">Finish a workout with this exercise to see records and charts.</p>';
  const tops=db.workouts.flatMap(w=>{const a=w.items.filter(t=>t.ex===id).flatMap(t=>t.sets);return a.length?[[w.start,a.reduce((m,x)=>e1(x)>e1(m)?x:m)]]:[]});
  const reps={};all.forEach(x=>reps[x.r]=Math.max(reps[x.r]||0,x.w));
  return `<p>Best estimated 1RM: ${Math.round(Math.max(...all.map(e1)))} lb</p><p class="dim">Heaviest at each rep count</p><p>${Object.keys(reps).map(r=>`${r} rep${r==1?'':'s'}: ${reps[r]} lb`).join('<br>')}</p>`+
@@ -76,6 +76,18 @@ function progress(){const weeks=[0,1,2,3,4,5].map(k=>{const a=new Date();a.setHo
   const m={};db.workouts.filter(w=>w.start>=a&&w.start<b).forEach(w=>w.items.forEach(t=>{const g=ex(t.ex).m;m[g]=(m[g]||0)+t.sets.reduce((n,x)=>n+x.w*x.r,0)}));return[a,m]});
  const max=Math.max(1,...weeks.flatMap(w=>Object.values(w[1])));
  return `<h1>Progress</h1><p class="dim">Weekly volume by muscle group, last 6 weeks</p>`+weeks.map(([a,m])=>`<h2>Week of ${day(a)}</h2>`+(Object.entries(m).map(([g,v])=>`<p>${g}, ${v.toLocaleString()} lb</p><div class="bar" style="width:${v/max*100}%"></div>`).join('')||'<p class="dim">No workouts</p>')).join('')}
+let busy=false,syncError='';
+const status=()=>!db.url?'Sheet not connected':busy?'Syncing…':syncError?'Pending. '+syncError:db.workouts.some(w=>!w.synced)?'Pending sync':'Synced';
+async function call(data){const r=await fetch(db.url,{method:'POST',body:JSON.stringify({...data,key:db.key})});const j=await r.json();if(!j.ok)throw new Error(j.error);return j}
+async function sync(){if(busy||!db.url||!navigator.onLine)return;busy=true;syncError='';
+ try{for(const w of db.workouts.filter(w=>!w.synced)){await call({sets:w.items.flatMap(t=>{const x=ex(t.ex);return t.sets.map(z=>({id:z.id,date:w.start,n:x.n,m:x.m,w:z.w,r:z.r,rir:z.rir,note:x.note}))})});w.synced=true;save()}}
+ catch(e){syncError=esc(e.message)}busy=false;if(!db.cur)draw()}
+async function pull(){if(!db.url)return toast('Add the web app link and password first');
+ try{const j=await call({action:'pull'}),find=n=>db.ex.find(x=>x.n.trim().toLowerCase()===n.toLowerCase());
+  j.exercises.forEach(e=>{if(!find(e.n))db.ex.push({id:uid(),n:e.n,m:e.m,like:TOP[e.n]?e.n:'None of these',note:''})});
+  db.base={};j.records.forEach(p=>{const x=find(p.n);if(x)(db.base[x.id]=db.base[x.id]||[]).push({w:p.w,r:p.r,done:true,rir:null})});
+  save();draw();toast(`Loaded ${j.exercises.length} exercises and ${j.records.length} records`);sync()}catch(e){toast('Could not load: '+e.message)}}
+addEventListener('online',()=>sync());
 const TOP={'Bench Press':2,'Incline Bench Press':1.7,'Squat':2.75,'Deadlift':3.25,'Overhead Press':1.35,'Barbell Row':1.7,'Curl':.9,'Triceps Extension':1};
 const TIERS=[['Wood',0],['Bronze',.25],['Silver',.35],['Gold',.45],['Platinum',.55],['Diamond',.65],['Champion',.75],['Titan',.87],['Olympian',1]];
 function rank(x){if(!TOP[x.like])return 'Unranked';if(!db.body)return 'Add bodyweight in Settings to rank';
@@ -85,6 +97,9 @@ function rank(x){if(!TOP[x.like])return 'Unranked';if(!db.body)return 'Add bodyw
  let i=0;while(i<8&&f>=TIERS[i+1][1])i++;return `${TIERS[i][0]} rank, est. 1RM ${Math.round(b)} lb`}
 function settings(){return `<h1>Settings</h1><p>Bodyweight (lb)</p><input class="wide" inputmode="decimal" aria-label="Bodyweight" value="${db.body||''}" onchange="db.body=Math.max(0,parseFloat(this.value)||0);save()">
  <p>Sex, for rank standards</p><select class="wide" aria-label="Sex" onchange="db.sex=this.value;save()">${['Male','Female'].map(v=>`<option ${db.sex===v?'selected':''}>${v}</option>`).join('')}</select>
+ <h2>Google Sheet</h2><p class="dim">${status()}</p><input class="wide" aria-label="Web app link" placeholder="Web app link" value="${esc(db.url||'')}" onchange="db.url=this.value.trim();save()">
+ <input class="wide" type="password" aria-label="Password" placeholder="Password" value="${esc(db.key||'')}" onchange="db.key=this.value;save()">
+ <button class="wide" onclick="pull()">Load from sheet</button><button class="wide" onclick="sync().then(draw)">Sync now</button>
  <button class="wide" onclick="db.light=!db.light;save();draw()">Switch light or dark</button>`}
 const blank=(w=0,r=0)=>({id:uid(),w,r,done:false,rir:null});
 function add(id){if(!db.cur)db.cur={id:uid(),start:Date.now(),items:[]};
@@ -114,11 +129,11 @@ function edit(i,j,k,v){db.cur.items[i].sets[j][k]=Math.max(0,parseFloat(v)||0);s
 function check(i,j){const s=db.cur.items[i].sets[j];if(!s.done&&!s.r)return toast('Enter reps first');s.done=!s.done;save();draw();const t=db.cur.items[i];if(isPR(t.ex,t.sets,j)){toast(`🏆 New PR: ${esc(ex(t.ex).n).replace(/&#(\d+);/g,(m,c)=>String.fromCharCode(c))}, ${s.w} × ${s.r}`)}}
 function more(i){const a=db.cur.items[i].sets,l=a[a.length-1]||{};a.push(blank(l.w,l.r));save();draw()}
 function finish(){const w=db.cur,items=w.items.map(t=>({ex:t.ex,sets:t.sets.filter(s=>s.done)})).filter(t=>t.sets.length);
- if(!items.length)return toast('Check off at least one set first');db.workouts.push({...w,items,end:Date.now()});db.cur=null;shown=w.id;tab='Workout';save();draw();scrollTo(0,0)}
+ if(!items.length)return toast('Check off at least one set first');db.workouts.push({...w,items,end:Date.now()});db.cur=null;shown=w.id;tab='Workout';save();draw();scrollTo(0,0);sync()}
 function discard(b){if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Tap again to discard';return}db.cur=null;save();draw()}
 function library(){return `<h1>Library</h1>`+(db.ex.length?`<input class="wide" placeholder="Search" aria-label="Search" oninput="document.querySelectorAll('[data-n]').forEach(e=>e.hidden=!e.dataset.n.includes(this.value.toLowerCase()))">`:'<p>Exercises you create in a workout show up here.</p>')+
  [...db.ex].sort((a,b)=>a.n.localeCompare(b.n)).map(x=>`<div data-n="${esc(x.n.toLowerCase())}"><h2>${esc(x.n)}</h2><p class="dim">${x.m}. ${rank(x)}</p><select class="wide" aria-label="Most similar lift" onchange="ex('${x.id}').like=this.value;save();draw()">${[...Object.keys(TOP),'None of these'].map(v=>`<option ${x.like===v?'selected':''}>${v}</option>`).join('')}</select>${note(x)}<details><summary>Records and charts</summary>${stat(x.id)}</details><button class="wide" onclick="add('${x.id}')">Add to workout</button></div>`).join('')}
-function history(){return `<h1>History</h1>`+calendar()+([...db.workouts].reverse().map(w=>`<details><summary>${new Date(w.start).toLocaleDateString()}: ${vol(w).toLocaleString()} lb, ${mins(w)} min</summary>${w.items.map(t=>`<p><b>${esc(ex(t.ex).n)}</b><br>${t.sets.map(s=>s.w+' × '+s.r).join(', ')}</p>`).join('')}<button class="wide" onclick="shown='${w.id}';tab='Workout';draw();scrollTo(0,0)">View summary</button><button class="wide" onclick="remove(this,'${w.id}')">Delete workout</button></details>`).join('')||'<p>Finished workouts show up here.</p>')}
+function history(){return `<h1>History</h1><p class="dim">${status()}</p>`+calendar()+([...db.workouts].reverse().map(w=>`<details><summary>${new Date(w.start).toLocaleDateString()}: ${vol(w).toLocaleString()} lb, ${mins(w)} min</summary>${w.items.map(t=>`<p><b>${esc(ex(t.ex).n)}</b><br>${t.sets.map(s=>s.w+' × '+s.r).join(', ')}</p>`).join('')}<button class="wide" onclick="shown='${w.id}';tab='Workout';draw();scrollTo(0,0)">View summary</button><button class="wide" onclick="remove(this,'${w.id}')">Delete workout</button></details>`).join('')||'<p>Finished workouts show up here.</p>')}
 const pages={Workout:workout,History:history,Progress:progress,Library:library,Settings:settings};
 function draw(){document.documentElement.className=db.light?'light':'';$('#app').innerHTML=pages[tab]();$('#nav').innerHTML=Object.keys(pages).map(k=>`<button class="${k===tab?'cur':''}" onclick="tab='${k}';shown=null;draw();scrollTo(0,0)">${k}</button>`).join('')}
 let timer;function toast(m,undo){const e=$('#toast');e.textContent=m;e.style.display='block';e.onclick=undo?()=>{undo();e.style.display='none'}:null;clearTimeout(timer);timer=setTimeout(()=>{e.style.display='none';e.onclick=null},4000)}
@@ -130,5 +145,5 @@ addEventListener('pointerup',()=>{if(!sw)return;const{el,d}=sw;sw=null;if(d>-100
 addEventListener('pointercancel',()=>{if(sw)sw.el.style.transform='';sw=null});
 setInterval(()=>{if(db.cur&&$('#stats'))$('#stats').textContent=stats()},20000);
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js');
-draw();
+draw();sync();
 </script></body></html>
